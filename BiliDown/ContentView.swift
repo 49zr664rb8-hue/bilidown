@@ -112,13 +112,13 @@ final class DownloadVM: ObservableObject {
             let aFile = d.tempFile("audio.m4a")
 
             status = "下载视频流…"
-            try await d.download(vs.url, to: vFile) { [weak self] p in
+            try await d.download(vs.allURLs, to: vFile) { [weak self] p in
                 Task { @MainActor in self?.progress = p * 0.70 }
             }
 
             if let a = asStream {
                 status = "下载音频流…"
-                try await d.download(a.url, to: aFile) { [weak self] p in
+                try await d.download(a.allURLs, to: aFile) { [weak self] p in
                     Task { @MainActor in self?.progress = 0.70 + p * 0.15 }
                 }
             }
