@@ -27,9 +27,11 @@ final class Downloader {
     /// 用系统级 URLSessionDownloadTask 下载。
     /// 逐字节读取的 AsyncBytes 在几百 MB 的视频上会让消费速度跟不上网络，
     /// CDN 判定连接停滞后重置，表现为 "The network connection was lost"(-1005)。
-    func download(_ url: URL,
+    func download(_ candidates: [URL],
                   to dest: URL,
                   progress: @escaping (Double) -> Void) async throws {
+
+        guard !candidates.isEmpty else { throw BiliError.noStream }
 
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 120          // 单次请求最长等待
@@ -40,45 +42,53 @@ final class Downloader {
         let session = URLSession(configuration: cfg)
         defer { session.finishTasksAndInvalidate() }
 
-        var req = URLRequest(url: url)
-        req.setValue(BiliAPI.ua, forHTTPHeaderField: "User-Agent")
-        req.setValue("https://www.bilibili.com", forHTTPHeaderField: "Referer")
-        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        var lastDetail = "未知错误"
 
-        var lastError: Error?
-        for attempt in 1...4 {
-            if attempt > 1 {
-                progress(0)
-                try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_200_000_000)
-            }
-            do {
-                let delegate = ProgressDelegate(onProgress: progress)
-                let (tmp, resp) = try await session.download(for: req, delegate: delegate)
-
-                guard let http = resp as? HTTPURLResponse else {
-                    throw BiliError.network("无效响应")
-                }
-                guard http.statusCode == 200 else {
-                    throw BiliError.network("视频流返回 HTTP \(http.statusCode)")
+        // 依次尝试主节点和各个 CDN 镜像，每个节点给两次机会
+        for (idx, url) in candidates.enumerated() {
+            for attempt in 1...2 {
+                if idx > 0 || attempt > 1 {
+                    progress(0)
+                    try? await Task.sleep(nanoseconds: 800_000_000)
                 }
 
-                let attrs = try? FileManager.default.attributesOfItem(atPath: tmp.path)
-                let size = (attrs?[.size] as? Int64) ?? 0
-                guard size > 1024 else {
-                    throw BiliError.network("下载内容为空")
-                }
+                var req = URLRequest(url: url)
+                req.setValue(BiliAPI.ua, forHTTPHeaderField: "User-Agent")
+                req.setValue("https://www.bilibili.com", forHTTPHeaderField: "Referer")
+                req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
 
-                try? FileManager.default.removeItem(at: dest)
-                try FileManager.default.moveItem(at: tmp, to: dest)
-                progress(1)
-                return
-            } catch {
-                lastError = error
-                // 明确不可恢复的错误直接抛出
-                if let b = error as? BiliError { throw b }
+                do {
+                    let delegate = ProgressDelegate(onProgress: progress)
+                    let (tmp, resp) = try await session.download(for: req, delegate: delegate)
+
+                    guard let http = resp as? HTTPURLResponse else {
+                        lastDetail = "无 HTTP 响应"
+                        continue
+                    }
+                    guard http.statusCode == 200 else {
+                        lastDetail = "HTTP \(http.statusCode)"
+                        continue
+                    }
+
+                    let attrs = try? FileManager.default.attributesOfItem(atPath: tmp.path)
+                    let size = (attrs?[.size] as? Int64) ?? 0
+                    guard size > 1024 else {
+                        lastDetail = "内容为空 \(size)B"
+                        continue
+                    }
+
+                    try? FileManager.default.removeItem(at: dest)
+                    try FileManager.default.moveItem(at: tmp, to: dest)
+                    progress(1)
+                    return
+                } catch {
+                    let ns = error as NSError
+                    lastDetail = "\(ns.domain)#\(ns.code) \(ns.localizedDescription)"
+                }
             }
         }
-        throw BiliError.network(lastError?.localizedDescription ?? "下载失败，已重试 4 次")
+
+        throw BiliError.network("\(lastDetail)（已试 \(candidates.count) 个节点）")
     }
 
     // MARK: - 合并（passthrough，不重编码）
