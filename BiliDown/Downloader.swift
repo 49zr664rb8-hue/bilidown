@@ -24,51 +24,61 @@ final class Downloader {
 
     // MARK: - 下载单个流
 
+    /// 用系统级 URLSessionDownloadTask 下载。
+    /// 逐字节读取的 AsyncBytes 在几百 MB 的视频上会让消费速度跟不上网络，
+    /// CDN 判定连接停滞后重置，表现为 "The network connection was lost"(-1005)。
     func download(_ url: URL,
                   to dest: URL,
                   progress: @escaping (Double) -> Void) async throws {
 
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 120          // 单次请求最长等待
+        cfg.timeoutIntervalForResource = 7200        // 整个资源最长 2 小时
+        cfg.waitsForConnectivity = true
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpMaximumConnectionsPerHost = 4
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+
         var req = URLRequest(url: url)
         req.setValue(BiliAPI.ua, forHTTPHeaderField: "User-Agent")
         req.setValue("https://www.bilibili.com", forHTTPHeaderField: "Referer")
-        req.timeoutInterval = 60
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
 
-        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
-        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
-            throw BiliError.network("视频流返回异常")
-        }
-        let total = max(http.expectedContentLength, 0)
+        var lastError: Error?
+        for attempt in 1...4 {
+            if attempt > 1 {
+                progress(0)
+                try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_200_000_000)
+            }
+            do {
+                let delegate = ProgressDelegate(onProgress: progress)
+                let (tmp, resp) = try await session.download(for: req, delegate: delegate)
 
-        try? FileManager.default.removeItem(at: dest)
-        FileManager.default.createFile(atPath: dest.path, contents: nil)
-        let fh = try FileHandle(forWritingTo: dest)
-        defer { try? fh.close() }
-
-        var buf = Data()
-        buf.reserveCapacity(262_144)
-        var got: Int64 = 0
-        var lastReport = Date()
-
-        for try await byte in bytes {
-            buf.append(byte)
-            if buf.count >= 262_144 {
-                try fh.write(contentsOf: buf)
-                got += Int64(buf.count)
-                buf.removeAll(keepingCapacity: true)
-                if Date().timeIntervalSince(lastReport) > 0.2 {
-                    lastReport = Date()
-                    if total > 0 {
-                        progress(min(Double(got) / Double(total), 0.999))
-                    }
+                guard let http = resp as? HTTPURLResponse else {
+                    throw BiliError.network("无效响应")
                 }
+                guard http.statusCode == 200 else {
+                    throw BiliError.network("视频流返回 HTTP \(http.statusCode)")
+                }
+
+                let attrs = try? FileManager.default.attributesOfItem(atPath: tmp.path)
+                let size = (attrs?[.size] as? Int64) ?? 0
+                guard size > 1024 else {
+                    throw BiliError.network("下载内容为空")
+                }
+
+                try? FileManager.default.removeItem(at: dest)
+                try FileManager.default.moveItem(at: tmp, to: dest)
+                progress(1)
+                return
+            } catch {
+                lastError = error
+                // 明确不可恢复的错误直接抛出
+                if let b = error as? BiliError { throw b }
             }
         }
-        if !buf.isEmpty {
-            try fh.write(contentsOf: buf)
-            got += Int64(buf.count)
-        }
-        guard got > 1024 else { throw BiliError.network("下载内容为空") }
-        progress(1)
+        throw BiliError.network(lastError?.localizedDescription ?? "下载失败，已重试 4 次")
     }
 
     // MARK: - 合并（passthrough，不重编码）
@@ -158,5 +168,35 @@ final class Downloader {
                                                    includingPropertiesForKeys: nil) {
             for i in items { try? fm.removeItem(at: i) }
         }
+    }
+}
+
+/// 上报下载进度，供 URLSession.download(for:delegate:) 使用
+final class ProgressDelegate: NSObject, URLSessionTaskDelegate, URLSessionDownloadDelegate {
+
+    private let onProgress: (Double) -> Void
+    private var lastReport = Date.distantPast
+
+    init(onProgress: @escaping (Double) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func urlSession(_ session: URLSession,
+                    downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastReport) > 0.15 else { return }
+        lastReport = now
+        let p = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+        onProgress(min(max(p, 0), 0.999))
+    }
+
+    func urlSession(_ session: URLSession,
+                    downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        // 由 download(for:delegate:) 的返回值处理，这里无需动作
     }
 }
