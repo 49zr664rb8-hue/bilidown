@@ -1,0 +1,60 @@
+name: Build IPA
+
+# 在 GitHub 的 macOS 机器上编译，产出未签名 IPA
+# 触发：网页上点 Run workflow，或 push 到 main
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 显示可用的 Xcode
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          xcodebuild -version || true
+
+      - name: 选定 Xcode
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode*.app | head -1)
+          echo "使用: $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: 编译（关闭签名）
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project BiliDown.xcodeproj \
+            -scheme BiliDown \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build
+
+      - name: 打包成 IPA
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "产物: $APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry BiliDown.ipa Payload
+          ls -lh BiliDown.ipa
+
+      - name: 上传 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: BiliDown-ipa
+          path: BiliDown.ipa
+          retention-days: 30
