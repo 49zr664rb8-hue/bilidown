@@ -22,7 +22,8 @@ jobs:
 
       - name: 选定 Xcode
         run: |
-          XCODE_APP=$(ls -d /Applications/Xcode*.app | head -1)
+          # 选版本号最高的 Xcode，避免 SDK 与已装模拟器运行时版本对不上
+          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
           echo "使用: $XCODE_APP"
           sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
@@ -41,6 +42,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGN_ENTITLEMENTS="" \
+            ENABLE_ON_DEMAND_RESOURCES=NO \
             build
 
       - name: 打包成 IPA
