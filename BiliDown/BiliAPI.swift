@@ -43,9 +43,13 @@ struct VideoInfo {
 
 struct Stream {
     let url: URL
+    /// B 站同一路流通常会给多个 CDN 镜像，主节点不可用时依次回退
+    let backups: [URL]
     let height: Int
     let codec: String
     let bandwidth: Int
+
+    var allURLs: [URL] { [url] + backups }
 }
 
 struct PlayInfo {
@@ -178,6 +182,7 @@ enum BiliAPI {
             for v in (dash["video"] as? [[String: Any]] ?? []) {
                 guard let s = v["baseUrl"] as? String, let u = URL(string: s) else { continue }
                 videos.append(Stream(url: u,
+                                     backups: mirrors(v),
                                      height: (v["height"] as? Int) ?? 0,
                                      codec: (v["codecs"] as? String) ?? "",
                                      bandwidth: (v["bandwidth"] as? Int) ?? 0))
@@ -185,6 +190,7 @@ enum BiliAPI {
             for a in (dash["audio"] as? [[String: Any]] ?? []) {
                 guard let s = a["baseUrl"] as? String, let u = URL(string: s) else { continue }
                 audios.append(Stream(url: u,
+                                     backups: mirrors(a),
                                      height: 0,
                                      codec: (a["codecs"] as? String) ?? "audio",
                                      bandwidth: (a["bandwidth"] as? Int) ?? 0))
@@ -195,6 +201,7 @@ enum BiliAPI {
                   let u = URL(string: s) {
             // 老接口兜底：单文件自带音轨
             videos.append(Stream(url: u,
+                                 backups: mirrors(first),
                                  height: (d["quality"] as? Int) ?? 0,
                                  codec: "mp4",
                                  bandwidth: 0))
@@ -210,6 +217,20 @@ enum BiliAPI {
         }
 
         return PlayInfo(videos: videos, audios: audios, qualityNames: names)
+    }
+
+    /// 解析 backupUrl / backup_url 里的 CDN 镜像列表
+    private static func mirrors(_ obj: [String: Any]) -> [URL] {
+        var out: [URL] = []
+        for key in ["backupUrl", "backup_url"] {
+            guard let arr = obj[key] as? [String] else { continue }
+            for s in arr {
+                if let u = URL(string: s), !out.contains(u) {
+                    out.append(u)
+                }
+            }
+        }
+        return out
     }
 
     /// 挑最合适的视频流：优先 H.264（兼容性最好），同编码取最高码率
